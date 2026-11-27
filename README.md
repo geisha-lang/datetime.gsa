@@ -1,4 +1,4 @@
-# datetime (`geisha-lang/datetime`)
+# datetime.gsa (`geisha-lang/datetime.gsa`)
 
 Pure-Geisha UTC `DateTime`, `Duration`, proleptic Gregorian calendar arithmetic, and ISO-8601 / RFC-3339 parsing & formatting.
 
@@ -15,7 +15,7 @@ Add to your `geisha.toml`:
 
 ```toml
 [deps]
-datetime = { git = "github.com/geisha-lang/datetime", version = "0.1.0" }
+datetime = { git = "github.com/geisha-lang/datetime.gsa", version = "0.1.0" }
 ```
 
 ```geisha
