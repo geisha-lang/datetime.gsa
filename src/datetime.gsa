@@ -1,0 +1,465 @@
+// Pure-Geisha UTC DateTime, Duration, and ISO-8601 / RFC-3339 utilities (`datetime`).
+// Uses O(1) proleptic Gregorian calendar arithmetic (Howard Hinnant's civil-days algorithm)
+// and delegates wall-clock lookup (`nowUtc`) to cross-platform `sys.time.nowMs`.
+
+use std.result.{Result, Ok, Err}
+use std.buf.{StringBuf, bufWithCap, bufPushByte, bufToString}
+use std.char.isDigitByte
+use sys.time.nowMs
+
+/// Signed duration in milliseconds.
+pub data Duration {
+    MkDuration(Int64),
+}
+
+/// Normalized UTC calendar date and time with millisecond precision.
+pub data DateTime {
+    MkDateTime {
+        dtYear: Int,
+        dtMonth: Int,
+        dtDay: Int,
+        dtHour: Int,
+        dtMinute: Int,
+        dtSecond: Int,
+        dtMillis: Int,
+    },
+}
+
+// ============================================================================
+// Duration constructors, accessors, and arithmetic
+// ============================================================================
+
+/// Construct a `Duration` from milliseconds.
+pub def durationFromMillis(ms: Int64): Duration = MkDuration(ms)
+
+/// Construct a `Duration` from seconds.
+pub def durationFromSecs(secs: Int64): Duration = MkDuration(secs * intToI64(1000))
+
+/// Construct a `Duration` from minutes.
+pub def durationFromMinutes(mins: Int64): Duration = MkDuration(mins * intToI64(60000))
+
+/// Construct a `Duration` from hours.
+pub def durationFromHours(hours: Int64): Duration = MkDuration(hours * intToI64(3600000))
+
+/// Construct a `Duration` from 24-hour days.
+pub def durationFromDays(days: Int64): Duration = MkDuration(days * intToI64(86400000))
+
+/// Return the total signed milliseconds of a `Duration`.
+pub def durationMillis(d: Duration): Int64 = match d { MkDuration(ms) -> ms }
+
+/// Return the truncated whole seconds of a `Duration`.
+pub def durationSecs(d: Duration): Int64 = durationMillis(d) / intToI64(1000)
+
+/// Return `true` if the duration is zero.
+pub def durationIsZero(d: Duration): Bool = durationMillis(d) == intToI64(0)
+
+/// Return `true` if the duration is strictly negative.
+pub def durationIsNeg(d: Duration): Bool = durationMillis(d) < intToI64(0)
+
+/// Return the absolute value of a `Duration`.
+pub def durationAbs(d: Duration): Duration = {
+    let ms = durationMillis(d);
+    if (ms < intToI64(0)) MkDuration(intToI64(0) - ms) else d
+}
+
+/// Negate a `Duration`.
+pub def durationNeg(d: Duration): Duration = MkDuration(intToI64(0) - durationMillis(d))
+
+/// Add two `Duration` values.
+pub def durationAdd(a: Duration, b: Duration): Duration =
+    MkDuration(durationMillis(a) + durationMillis(b))
+
+/// Subtract `b` from `a`.
+pub def durationSub(a: Duration, b: Duration): Duration =
+    MkDuration(durationMillis(a) - durationMillis(b))
+
+/// Scale a `Duration` by an integer factor.
+pub def durationScale(d: Duration, factor: Int64): Duration =
+    MkDuration(durationMillis(d) * factor)
+
+/// Compare two `Duration` values, returning `-1`, `0`, or `1`.
+pub def durationCompare(a: Duration, b: Duration): Int = {
+    let ma = durationMillis(a);
+    let mb = durationMillis(b);
+    if (ma < mb) -1 else if (ma > mb) 1 else 0
+}
+
+// ============================================================================
+// Calendar math helpers (floor division + Hinnant's civil-days algorithms)
+// ============================================================================
+
+def floorDiv64(a: Int64, b: Int64): Int64 = {
+    let q = a / b;
+    let r = a % b;
+    if (r < intToI64(0)) q - intToI64(1) else q
+}
+
+def floorMod64(a: Int64, b: Int64): Int64 = {
+    let r = a % b;
+    if (r < intToI64(0)) r + b else r
+}
+
+/// Return `true` if `year` is a leap year in the proleptic Gregorian calendar.
+pub def isLeapYear(year: Int): Bool =
+    ((year % 4) == 0 && (year % 100) != 0) || ((year % 400) == 0)
+
+/// Return the number of days in `(year, month)` (`month` in `1..12`), or `0` if `month` is out of range.
+pub def daysInMonth(year: Int, month: Int): Int =
+    if (month == 1 || month == 3 || month == 5 || month == 7 || month == 8 || month == 10 || month == 12) 31
+    else if (month == 4 || month == 6 || month == 9 || month == 11) 30
+    else if (month == 2) (if (isLeapYear(year)) 29 else 28)
+    else 0
+
+/// Days since 1970-01-01 (can be negative for dates before 1970).
+def daysFromCivil(year: Int, month: Int, day: Int): Int64 = {
+    let y = intToI64(if (month <= 2) year - 1 else year);
+    let m = intToI64(month);
+    let d = intToI64(day);
+    let era = floorDiv64(y, intToI64(400));
+    let yoe = y - era * intToI64(400);
+    let mp = if (m > intToI64(2)) m - intToI64(3) else m + intToI64(9);
+    let doy = (intToI64(153) * mp + intToI64(2)) / intToI64(5) + d - intToI64(1);
+    let doe = yoe * intToI64(365) + yoe / intToI64(4) - yoe / intToI64(100) + doy;
+    era * intToI64(146097) + doe - intToI64(719468)
+}
+
+/// Convert days since 1970-01-01 to `(year, month, day)`.
+def civilFromDays(z0: Int64): (Int, Int, Int) = {
+    let z = z0 + intToI64(719468);
+    let era = floorDiv64(z, intToI64(146097));
+    let doe = z - era * intToI64(146097);
+    let yoe = (doe - doe / intToI64(1460) + doe / intToI64(36524) - doe / intToI64(146096)) / intToI64(365);
+    let y0 = yoe + era * intToI64(400);
+    let doy = doe - (intToI64(365) * yoe + yoe / intToI64(4) - yoe / intToI64(100));
+    let mp = (intToI64(5) * doy + intToI64(2)) / intToI64(153);
+    let d = doy - (intToI64(153) * mp + intToI64(2)) / intToI64(5) + intToI64(1);
+    let m = if (mp < intToI64(10)) mp + intToI64(3) else mp - intToI64(9);
+    let y = if (m <= intToI64(2)) y0 + intToI64(1) else y0;
+    (i64ToInt(y), i64ToInt(m), i64ToInt(d))
+}
+
+// ============================================================================
+// DateTime constructors, conversions, and calendar queries
+// ============================================================================
+
+/// Construct a validated UTC `DateTime`.
+pub def dateTimeUtc(
+    year: Int,
+    month: Int,
+    day: Int,
+    hour: Int,
+    minute: Int,
+    second: Int,
+    millis: Int
+): Result DateTime String =
+    if (month < 1 || month > 12) Err("datetime: month out of range (1..12)")
+    else if (day < 1 || day > daysInMonth(year, month)) Err("datetime: day out of range for month")
+    else if (hour < 0 || hour > 23) Err("datetime: hour out of range (0..23)")
+    else if (minute < 0 || minute > 59) Err("datetime: minute out of range (0..59)")
+    else if (second < 0 || second > 59) Err("datetime: second out of range (0..59)")
+    else if (millis < 0 || millis > 999) Err("datetime: millis out of range (0..999)")
+    else Ok(MkDateTime {
+        dtYear: year,
+        dtMonth: month,
+        dtDay: day,
+        dtHour: hour,
+        dtMinute: minute,
+        dtSecond: second,
+        dtMillis: millis,
+    })
+
+/// Construct a validated UTC `DateTime` at `00:00:00.000Z`.
+pub def dateUtc(year: Int, month: Int, day: Int): Result DateTime String =
+    dateTimeUtc(year, month, day, 0, 0, 0, 0)
+
+/// Convert Unix epoch milliseconds (signed `Int64`) to a UTC `DateTime`.
+pub def fromUnixMillis(ms: Int64): DateTime = {
+    let msPerDay = intToI64(86400000);
+    let days = floorDiv64(ms, msPerDay);
+    let remMs = i64ToInt(floorMod64(ms, msPerDay));
+    let (y, m, d) = civilFromDays(days);
+    let hour = remMs / 3600000;
+    let rem1 = remMs % 3600000;
+    let minute = rem1 / 60000;
+    let rem2 = rem1 % 60000;
+    let second = rem2 / 1000;
+    let millis = rem2 % 1000;
+    MkDateTime {
+        dtYear: y,
+        dtMonth: m,
+        dtDay: d,
+        dtHour: hour,
+        dtMinute: minute,
+        dtSecond: second,
+        dtMillis: millis,
+    }
+}
+
+/// Convert Unix epoch seconds (signed `Int64`) to a UTC `DateTime`.
+pub def fromUnixSeconds(secs: Int64): DateTime =
+    fromUnixMillis(secs * intToI64(1000))
+
+/// Return the current UTC wall-clock time via `sys.time.nowMs`.
+pub def nowUtc(): DateTime = fromUnixMillis(nowMs())
+
+/// Convert a UTC `DateTime` to Unix epoch milliseconds (signed `Int64`).
+pub def toUnixMillis(dt: DateTime): Int64 = {
+    let days = daysFromCivil(dt.dtYear, dt.dtMonth, dt.dtDay);
+    let dayMs = days * intToI64(86400000);
+    let timeMs = intToI64(dt.dtHour * 3600000 + dt.dtMinute * 60000 + dt.dtSecond * 1000 + dt.dtMillis);
+    dayMs + timeMs
+}
+
+/// Convert a UTC `DateTime` to Unix epoch seconds (floor toward negative infinity).
+pub def toUnixSeconds(dt: DateTime): Int64 =
+    floorDiv64(toUnixMillis(dt), intToI64(1000))
+
+/// Return the day of the week (`0` = Sunday, `1` = Monday, ..., `6` = Saturday).
+pub def dayOfWeek(dt: DateTime): Int = {
+    let days = daysFromCivil(dt.dtYear, dt.dtMonth, dt.dtDay);
+    // 1970-01-01 was Thursday (4)
+    i64ToInt(floorMod64(days + intToI64(4), intToI64(7)))
+}
+
+/// Return the ISO-8601 weekday (`1` = Monday, ..., `7` = Sunday).
+pub def isoWeekday(dt: DateTime): Int = {
+    let dow = dayOfWeek(dt);
+    if (dow == 0) 7 else dow
+}
+
+/// Return the 1-based ordinal day of the year (`1..366`).
+pub def dayOfYear(dt: DateTime): Int = {
+    let dCur = daysFromCivil(dt.dtYear, dt.dtMonth, dt.dtDay);
+    let dJan1 = daysFromCivil(dt.dtYear, 1, 1);
+    i64ToInt(dCur - dJan1) + 1
+}
+
+// ============================================================================
+// DateTime arithmetic & comparison
+// ============================================================================
+
+/// Add a `Duration` to a `DateTime`.
+pub def addDuration(dt: DateTime, d: Duration): DateTime =
+    fromUnixMillis(toUnixMillis(dt) + durationMillis(d))
+
+/// Subtract a `Duration` from a `DateTime`.
+pub def subDuration(dt: DateTime, d: Duration): DateTime =
+    fromUnixMillis(toUnixMillis(dt) - durationMillis(d))
+
+/// Compute the signed `Duration` `a - b`.
+pub def diffDateTime(a: DateTime, b: DateTime): Duration =
+    MkDuration(toUnixMillis(a) - toUnixMillis(b))
+
+/// Add `days` (positive or negative) to a `DateTime`.
+pub def addDays(dt: DateTime, days: Int): DateTime =
+    addDuration(dt, durationFromDays(intToI64(days)))
+
+/// Add `secs` (positive or negative) to a `DateTime`.
+pub def addSeconds(dt: DateTime, secs: Int64): DateTime =
+    addDuration(dt, durationFromSecs(secs))
+
+/// Compare two `DateTime` values, returning `-1`, `0`, or `1`.
+pub def compareDateTime(a: DateTime, b: DateTime): Int = {
+    let ma = toUnixMillis(a);
+    let mb = toUnixMillis(b);
+    if (ma < mb) -1 else if (ma > mb) 1 else 0
+}
+
+// ============================================================================
+// ISO-8601 / RFC-3339 formatting & parsing
+// ============================================================================
+
+def pushPad2(b: StringBuf, v: Int): Void = {
+    bufPushByte(b, 48 + (v / 10) % 10);
+    bufPushByte(b, 48 + (v % 10))
+}
+
+def pushPad3(b: StringBuf, v: Int): Void = {
+    bufPushByte(b, 48 + (v / 100) % 10);
+    bufPushByte(b, 48 + (v / 10) % 10);
+    bufPushByte(b, 48 + (v % 10))
+}
+
+def pushPad4Year(b: StringBuf, y: Int): Void = {
+    let ay = if (y < 0) { bufPushByte(b, 45); -y } else y;
+    bufPushByte(b, 48 + (ay / 1000) % 10);
+    bufPushByte(b, 48 + (ay / 100) % 10);
+    bufPushByte(b, 48 + (ay / 10) % 10);
+    bufPushByte(b, 48 + (ay % 10))
+}
+
+/// Format the date portion as `YYYY-MM-DD` (ISO-8601).
+pub def formatIsoDate(dt: DateTime): String = {
+    let b = bufWithCap(12);
+    pushPad4Year(b, dt.dtYear);
+    bufPushByte(b, 45);
+    pushPad2(b, dt.dtMonth);
+    bufPushByte(b, 45);
+    pushPad2(b, dt.dtDay);
+    bufToString(b)
+}
+
+/// Format the time portion as `HH:MM:SS` (ISO-8601).
+pub def formatIsoTime(dt: DateTime): String = {
+    let b = bufWithCap(10);
+    pushPad2(b, dt.dtHour);
+    bufPushByte(b, 58);
+    pushPad2(b, dt.dtMinute);
+    bufPushByte(b, 58);
+    pushPad2(b, dt.dtSecond);
+    bufToString(b)
+}
+
+/// Format as RFC-3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`, or with `.mmmZ` if milliseconds are non-zero).
+pub def formatRfc3339(dt: DateTime): String = {
+    let b = bufWithCap(28);
+    pushPad4Year(b, dt.dtYear);
+    bufPushByte(b, 45);
+    pushPad2(b, dt.dtMonth);
+    bufPushByte(b, 45);
+    pushPad2(b, dt.dtDay);
+    bufPushByte(b, 84);
+    pushPad2(b, dt.dtHour);
+    bufPushByte(b, 58);
+    pushPad2(b, dt.dtMinute);
+    bufPushByte(b, 58);
+    pushPad2(b, dt.dtSecond);
+    if (dt.dtMillis != 0) {
+        bufPushByte(b, 46);
+        pushPad3(b, dt.dtMillis)
+    } else ();
+    bufPushByte(b, 90);
+    bufToString(b)
+}
+
+/// Format as RFC-3339 UTC timestamp always including 3-digit milliseconds (`YYYY-MM-DDTHH:MM:SS.mmmZ`).
+pub def formatRfc3339Millis(dt: DateTime): String = {
+    let b = bufWithCap(28);
+    pushPad4Year(b, dt.dtYear);
+    bufPushByte(b, 45);
+    pushPad2(b, dt.dtMonth);
+    bufPushByte(b, 45);
+    pushPad2(b, dt.dtDay);
+    bufPushByte(b, 84);
+    pushPad2(b, dt.dtHour);
+    bufPushByte(b, 58);
+    pushPad2(b, dt.dtMinute);
+    bufPushByte(b, 58);
+    pushPad2(b, dt.dtSecond);
+    bufPushByte(b, 46);
+    pushPad3(b, dt.dtMillis);
+    bufPushByte(b, 90);
+    bufToString(b)
+}
+
+def parseFixedDigits(s: String, start: Int, count: Int): Result Int String = {
+    let len = strLen(s);
+    if (start < 0 || start + count > len) Err("datetime: unexpected end of input")
+    else {
+        let acc = cellNew(0);
+        let i = cellNew(0);
+        let ok = cellNew(true);
+        while (cellGet(i) < count && cellGet(ok)) {
+            let b = strByteAt(s, start + cellGet(i));
+            if (!isDigitByte(b)) cellSet(ok, false)
+            else {
+                cellSet(acc, cellGet(acc) * 10 + (b - 48));
+                cellSet(i, cellGet(i) + 1)
+            }
+        };
+        if (cellGet(ok)) Ok(cellGet(acc))
+        else Err("datetime: expected digits")
+    }
+}
+
+/// Parse an ISO-8601 calendar date (`YYYY-MM-DD`) into a UTC `DateTime` at `00:00:00.000Z`.
+pub def parseIsoDate(s: String): Result DateTime String = {
+    if (strLen(s) != 10) Err("datetime: expected YYYY-MM-DD")
+    else if (strByteAt(s, 4) != 45 || strByteAt(s, 7) != 45) Err("datetime: expected '-' separators in YYYY-MM-DD")
+    else {
+        let year = parseFixedDigits(s, 0, 4)?;
+        let month = parseFixedDigits(s, 5, 2)?;
+        let day = parseFixedDigits(s, 8, 2)?;
+        dateUtc(year, month, day)
+    }
+}
+
+/// Parse an ISO-8601 / RFC-3339 timestamp (e.g. `2026-11-27T15:22:26Z`, `2026-11-27T15:22:26.603Z`,
+/// `2026-11-27T23:22:26+08:00`) and normalize to UTC.
+pub def parseRfc3339(s: String): Result DateTime String = {
+    let len = strLen(s);
+    if (len < 20) Err("datetime: RFC-3339 timestamp too short")
+    else if (strByteAt(s, 4) != 45 || strByteAt(s, 7) != 45) Err("datetime: invalid date separator")
+    else {
+        let sep = strByteAt(s, 10);
+        if (sep != 84 && sep != 116 && sep != 32) Err("datetime: expected 'T' or space between date and time")
+        else if (strByteAt(s, 13) != 58 || strByteAt(s, 16) != 58) Err("datetime: invalid time separator")
+        else {
+            let year = parseFixedDigits(s, 0, 4)?;
+            let month = parseFixedDigits(s, 5, 2)?;
+            let day = parseFixedDigits(s, 8, 2)?;
+            let hour = parseFixedDigits(s, 11, 2)?;
+            let minute = parseFixedDigits(s, 14, 2)?;
+            let second = parseFixedDigits(s, 17, 2)?;
+
+            let pos = cellNew(19);
+            let millis = cellNew(0);
+            let fracErr = cellNew(false);
+
+            if (cellGet(pos) < len && strByteAt(s, cellGet(pos)) == 46) {
+                cellSet(pos, cellGet(pos) + 1);
+                let fracCount = cellNew(0);
+                let scale = cellNew(100);
+                while (cellGet(pos) < len && isDigitByte(strByteAt(s, cellGet(pos)))) {
+                    let d = strByteAt(s, cellGet(pos)) - 48;
+                    if (cellGet(scale) > 0) {
+                        cellSet(millis, cellGet(millis) + d * cellGet(scale));
+                        cellSet(scale, cellGet(scale) / 10)
+                    } else ();
+                    cellSet(fracCount, cellGet(fracCount) + 1);
+                    cellSet(pos, cellGet(pos) + 1)
+                };
+                if (cellGet(fracCount) == 0) cellSet(fracErr, true) else ()
+            } else ();
+
+            if (cellGet(fracErr)) {
+                Err("datetime: empty fractional seconds")
+            } else {
+                let p = cellGet(pos);
+                if (p >= len) {
+                    Err("datetime: missing timezone designator ('Z' or '+HH:MM'/'-HH:MM')")
+                } else {
+                    let tzByte = strByteAt(s, p);
+                    let offsetRes: Result Int String =
+                        if (tzByte == 90 || tzByte == 122) {
+                            if (p + 1 != len) Err("datetime: trailing characters after 'Z'")
+                            else Ok(0)
+                        } else if (tzByte == 43 || tzByte == 45) {
+                            let sign = if (tzByte == 43) 1 else -1;
+                            let rem = len - (p + 1);
+                            if (rem == 5 && strByteAt(s, p + 3) == 58) {
+                                let oh = parseFixedDigits(s, p + 1, 2)?;
+                                let om = parseFixedDigits(s, p + 4, 2)?;
+                                if (oh > 23 || om > 59) Err("datetime: timezone offset out of range")
+                                else Ok(sign * (oh * 60 + om))
+                            } else if (rem == 4) {
+                                let oh = parseFixedDigits(s, p + 1, 2)?;
+                                let om = parseFixedDigits(s, p + 3, 2)?;
+                                if (oh > 23 || om > 59) Err("datetime: timezone offset out of range")
+                                else Ok(sign * (oh * 60 + om))
+                            } else {
+                                Err("datetime: invalid timezone offset format")
+                            }
+                        } else {
+                            Err("datetime: invalid timezone designator")
+                        };
+
+                    let offsetMins = offsetRes?;
+                    let localDt = dateTimeUtc(year, month, day, hour, minute, second, cellGet(millis))?;
+                    if (offsetMins == 0) Ok(localDt)
+                    else Ok(subDuration(localDt, durationFromMinutes(intToI64(offsetMins))))
+                }
+            }
+        }
+    }
+}

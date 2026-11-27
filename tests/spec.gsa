@@ -1,0 +1,109 @@
+use datetime.{
+    Duration, DateTime,
+    durationFromMillis, durationFromSecs, durationFromMinutes, durationFromHours, durationFromDays,
+    durationMillis, durationSecs, durationIsZero, durationIsNeg, durationAbs, durationNeg,
+    durationAdd, durationSub, durationScale, durationCompare,
+    isLeapYear, daysInMonth, dayOfWeek, isoWeekday, dayOfYear,
+    dateTimeUtc, dateUtc, fromUnixSeconds, fromUnixMillis, toUnixSeconds, toUnixMillis, nowUtc,
+    addDuration, subDuration, diffDateTime, addDays, addSeconds, compareDateTime,
+    formatIsoDate, formatIsoTime, formatRfc3339, formatRfc3339Millis, parseIsoDate, parseRfc3339
+}
+use std.result.{Ok, Err}
+use std.str.{intToStr, i64ToStr}
+use sys.io.eprintLn
+use sys.proc.exit
+
+def assertEq(name: String, expected: String, actual: String): Void =
+    if (expected != actual) {
+        eprintLn("FAIL [" + name + "]: expected '" + expected + "', got '" + actual + "'");
+        exit(1)
+    } else ()
+
+def assertTrue(name: String, cond: Bool): Void =
+    if (!cond) {
+        eprintLn("FAIL [" + name + "]: expected true");
+        exit(1)
+    } else ()
+
+def main(): Void = {
+    // 1. Epoch & pre-1970 round-trips
+    let epoch = fromUnixSeconds(intToI64(0));
+    assertEq("epoch_rfc", "1970-01-01T00:00:00Z", formatRfc3339(epoch));
+    assertEq("epoch_dow", "4", intToStr(dayOfWeek(epoch)));
+    assertEq("epoch_iso_wd", "4", intToStr(isoWeekday(epoch)));
+    assertEq("epoch_doy", "1", intToStr(dayOfYear(epoch)));
+
+    let pre = fromUnixMillis(intToI64(-500));
+    assertEq("pre_epoch_rfc", "1969-12-31T23:59:59.500Z", formatRfc3339(pre));
+    assertEq("pre_epoch_ms", "-500", i64ToStr(toUnixMillis(pre)));
+    assertEq("pre_epoch_sec", "-1", i64ToStr(toUnixSeconds(pre)));
+
+    // 2. Leap years & calendar queries
+    assertTrue("leap_2000", isLeapYear(2000));
+    assertTrue("leap_2024", isLeapYear(2024));
+    assertTrue("noleap_1900", !isLeapYear(1900));
+    assertTrue("noleap_2025", !isLeapYear(2025));
+    assertEq("dim_2024_02", "29", intToStr(daysInMonth(2024, 2)));
+    assertEq("dim_2025_02", "28", intToStr(daysInMonth(2025, 2)));
+    assertEq("dim_bad", "0", intToStr(daysInMonth(2025, 13)));
+
+    let leapDay = match dateUtc(2024, 2, 29) { Ok(d) -> d, Err(e) -> { eprintLn(e); exit(1); epoch } };
+    assertEq("leap_day_doy", "60", intToStr(dayOfYear(leapDay)));
+    assertEq("leap_day_iso", "2024-02-29", formatIsoDate(leapDay));
+    assertEq("leap_day_plus1", "2024-03-01", formatIsoDate(addDays(leapDay, 1)));
+    assertTrue("reject_2025_02_29", match dateUtc(2025, 2, 29) { Ok(_) -> false, Err(_) -> true });
+
+    // 3. RFC-3339 parsing & formatting (including timezone offsets & fractional seconds)
+    let dtZ = match parseRfc3339("2026-11-27T15:22:26.603Z") {
+        Ok(d) -> d,
+        Err(e) -> { eprintLn("parseZ: " + e); exit(1); epoch },
+    };
+    assertEq("rfc_z_fmt", "2026-11-27T15:22:26.603Z", formatRfc3339(dtZ));
+    assertEq("rfc_z_time", "15:22:26", formatIsoTime(dtZ));
+
+    let dtPlus8 = match parseRfc3339("2026-11-27T23:22:26.603+08:00") {
+        Ok(d) -> d,
+        Err(e) -> { eprintLn("parse+8: " + e); exit(1); epoch },
+    };
+    assertEq("rfc_plus8_eq", "0", intToStr(compareDateTime(dtZ, dtPlus8)));
+
+    let dtMinus5 = match parseRfc3339("2026-11-27 10:22:26.6-0500") {
+        Ok(d) -> d,
+        Err(e) -> { eprintLn("parse-5: " + e); exit(1); epoch },
+    };
+    assertEq("rfc_minus5_fmt", "2026-11-27T15:22:26.600Z", formatRfc3339Millis(dtMinus5));
+
+    // Reject invalid RFC-3339 inputs
+    assertTrue("bad_rfc_notz", match parseRfc3339("2026-11-27T15:22:26") { Ok(_) -> false, Err(_) -> true });
+    assertTrue("bad_rfc_month", match parseRfc3339("2026-13-01T00:00:00Z") { Ok(_) -> false, Err(_) -> true });
+    assertTrue("bad_rfc_offset", match parseRfc3339("2026-11-27T15:22:26+25:00") { Ok(_) -> false, Err(_) -> true });
+    assertTrue("bad_rfc_dot", match parseRfc3339("2026-11-27T15:22:26.Z") { Ok(_) -> false, Err(_) -> true });
+
+    let isoD = match parseIsoDate("2026-01-04") {
+        Ok(d) -> d,
+        Err(e) -> { eprintLn("parseIsoDate: " + e); exit(1); epoch },
+    };
+    assertEq("iso_sunday_dow", "0", intToStr(dayOfWeek(isoD)));
+    assertEq("iso_sunday_iso", "7", intToStr(isoWeekday(isoD)));
+
+    // 4. Duration arithmetic
+    let d1 = durationFromHours(intToI64(2));
+    let d2 = durationFromMinutes(intToI64(30));
+    let sumD = durationAdd(d1, d2);
+    assertEq("dur_secs", "9000", i64ToStr(durationSecs(sumD)));
+    let negD = durationNeg(durationSub(d1, d2));
+    assertTrue("dur_is_neg", durationIsNeg(negD));
+    assertEq("dur_abs_secs", "5400", i64ToStr(durationSecs(durationAbs(negD))));
+    assertTrue("dur_zero", durationIsZero(durationSub(d1, durationScale(durationFromMinutes(intToI64(60)), intToI64(2)))));
+    assertEq("dur_cmp", "1", intToStr(durationCompare(d1, d2)));
+
+    let shifted = addSeconds(addDuration(dtZ, sumD), intToI64(-9000));
+    assertEq("dt_shift_roundtrip", "0", intToStr(compareDateTime(dtZ, shifted)));
+    assertEq("dt_diff_ms", "9000000", i64ToStr(durationMillis(diffDateTime(addDuration(dtZ, sumD), dtZ))));
+
+    // 5. Wall clock sanity (after 2020-01-01)
+    let now = nowUtc();
+    assertTrue("now_after_2020", now.dtYear >= 2020);
+
+    printLn("datetime: all tests passed")
+}
