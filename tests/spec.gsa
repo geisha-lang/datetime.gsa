@@ -101,7 +101,28 @@ def main(): Void = {
     assertEq("dt_shift_roundtrip", "0", intToStr(compareDateTime(dtZ, shifted)));
     assertEq("dt_diff_ms", "9000000", i64ToStr(durationMillis(diffDateTime(addDuration(dtZ, sumD), dtZ))));
 
-    // 5. Wall clock sanity (after 2020-01-01)
+    // 5. Boundary & contract invariant checks (century leap years, pre-epoch, negative years, out-of-range rejections)
+    assertTrue("leap_1600", isLeapYear(1600));
+    assertTrue("noleap_2100", !isLeapYear(2100));
+    assertEq("dim_0", "0", intToStr(daysInMonth(2025, 0)));
+    assertEq("dim_neg", "0", intToStr(daysInMonth(2025, -1)));
+    assertTrue("bad_hour_24", match dateTimeUtc(2026, 1, 1, 24, 0, 0, 0) { Ok(_) -> false, Err(_) -> true });
+    assertTrue("bad_min_60", match dateTimeUtc(2026, 1, 1, 0, 60, 0, 0) { Ok(_) -> false, Err(_) -> true });
+    assertTrue("bad_sec_60", match dateTimeUtc(2026, 1, 1, 0, 0, 60, 0) { Ok(_) -> false, Err(_) -> true });
+    assertTrue("bad_ms_1000", match dateTimeUtc(2026, 1, 1, 0, 0, 0, 1000) { Ok(_) -> false, Err(_) -> true });
+    assertTrue("bad_rfc_empty", match parseRfc3339("") { Ok(_) -> false, Err(_) -> true });
+    assertTrue("bad_rfc_trailing_z", match parseRfc3339("2026-11-27T15:22:26Zx") { Ok(_) -> false, Err(_) -> true });
+    assertTrue("bad_iso_len", match parseIsoDate("2026-1-1") { Ok(_) -> false, Err(_) -> true });
+
+    let negFar = fromUnixMillis(intToI64(-719528) * intToI64(86400000)); // 0000-01-01T00:00:00Z
+    assertEq("year0_rfc", "0000-01-01T00:00:00Z", formatRfc3339(negFar));
+    assertEq("year0_ms", "-62167219200000", i64ToStr(toUnixMillis(negFar)));
+    assertTrue("neg_ms_dow_range", dayOfWeek(fromUnixMillis(intToI64(-86400001))) >= 0 && dayOfWeek(fromUnixMillis(intToI64(-86400001))) <= 6);
+    assertEq("cmp_self", "0", intToStr(compareDateTime(negFar, negFar)));
+    assertEq("dur_cmp_self", "0", intToStr(durationCompare(d1, d1)));
+    assertEq("dur_cmp_antisym", "-1", intToStr(durationCompare(d2, d1)));
+
+    // 6. Wall clock sanity (after 2020-01-01)
     let now = nowUtc();
     assertTrue("now_after_2020", now.dtYear >= 2020);
 
