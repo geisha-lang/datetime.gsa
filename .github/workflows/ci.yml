@@ -94,7 +94,7 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: "14.0"
         run: |
           geisha check
-          geisha verify
+          geisha verify --timeout 30000
           geisha doc datetime >/dev/null
           geisha test
           geisha --src-root src --target js -o /tmp/datetime_spec.mjs tests/spec.gsa
