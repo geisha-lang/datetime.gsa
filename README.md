@@ -1,6 +1,6 @@
-# datetime.gsa (`geisha-lang/datetime.gsa`)
+# datetime.sdr (`sidra-lang/datetime.sdr`)
 
-Pure-Geisha UTC `DateTime`, `Duration`, proleptic Gregorian calendar arithmetic, and ISO-8601 / RFC-3339 parsing & formatting.
+Pure-Sidra UTC `DateTime`, `Duration`, proleptic Gregorian calendar arithmetic, and ISO-8601 / RFC-3339 parsing & formatting.
 
 ## Features
 
@@ -11,14 +11,14 @@ Pure-Geisha UTC `DateTime`, `Duration`, proleptic Gregorian calendar arithmetic,
 
 ## Usage
 
-Add to your `geisha.toml`:
+Add to your `sidra.toml`:
 
 ```toml
 [deps]
-datetime = { git = "github.com/geisha-lang/datetime.gsa", version = "0.1.0" }
+datetime = { git = "github.com/sidra-lang/datetime.sdr", version = "0.1.0" }
 ```
 
-```geisha
+```sidra
 use datetime.{parseRfc3339, formatRfc3339, addDays, durationFromHours, addDuration}
 use std.result.{Ok, Err}
 
@@ -31,7 +31,7 @@ def main(): Void = match parseRfc3339("2026-11-27T23:22:26+08:00") {
 ## Development
 
 ```sh
-geisha check
-geisha doc datetime
-geisha test
+sidra check
+sidra doc datetime
+sidra test
 ```

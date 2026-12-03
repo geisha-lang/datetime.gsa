@@ -1,4 +1,4 @@
-// Pure-Geisha UTC DateTime, Duration, and ISO-8601 / RFC-3339 utilities (`datetime`).
+// Pure-Sidra UTC DateTime, Duration, and ISO-8601 / RFC-3339 utilities (`datetime`).
 // Uses O(1) proleptic Gregorian calendar arithmetic (Howard Hinnant's civil-days algorithm)
 // and delegates wall-clock lookup (`nowUtc`) to cross-platform `sys.time.nowMs`.
 
